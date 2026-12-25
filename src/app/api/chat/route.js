@@ -1,12 +1,31 @@
 ﻿import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 import { upsertVisitor, saveMessage, getRecentHistory } from "../../../lib/db";
-
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const MAX_REQUESTS_PER_WINDOW = 8;
 const MAX_MESSAGE_LENGTH = 500;
+const DAILY_CHAT_LIMIT = 5;
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const fallbackMemoryMap = new Map();
+
+function todayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate(),
+  ).padStart(2, "0")}`;
+}
+
+function getChatUsage(req) {
+  const cookie = req.cookies.get("chat_usage")?.value;
+  if (!cookie) return 0;
+
+  try {
+    const parsed = JSON.parse(decodeURIComponent(cookie));
+    return parsed?.date === todayKey() ? Number(parsed.count) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
 
 async function checkRateLimit(ip) {
   const upstashUrl = process.env.UPSTASH_REDIS_REST_URL;
@@ -98,6 +117,10 @@ const ERROR_MESSAGES = {
     en: "⚙️ **Configuration Notice:** The Gemini API key is not provisioned.",
     ar: "⚙️ **خطأ تشغيلي:** مفتاح الوصول `GEMINI_API_KEY` غير مهيأ.",
   },
+  unavailable: {
+    en: "The AI service is experiencing high demand and is temporarily unavailable. Please try again.",
+    ar: "الخدمة تواجه طلباً مرتفعاً وغير متاحة مؤقتاً. يُرجى المحاولة مرة أخرى.",
+  },
 };
 
 function getErrorMessage(type, lang, arg) {
@@ -129,6 +152,18 @@ export async function POST(req) {
   let userLang = "en";
 
   try {
+    if (getChatUsage(req) > DAILY_CHAT_LIMIT) {
+      return NextResponse.json(
+        {
+          reply:
+            userLang === "ar"
+              ? "تجاوزت الحد اليومي للرسائل."
+              : "You have exceeded the daily message limit.",
+        },
+        { status: 429 },
+      );
+    }
+
     const forwardedHeader =
       req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip");
     const clientIp = forwardedHeader
@@ -245,6 +280,22 @@ export async function POST(req) {
     console.error("💥 Critical AI Assistant Error:", error);
 
     const errStr = `${error?.message || ""} ${JSON.stringify(error || {})}`;
+    const statusCode = error?.status || error?.statusCode || error?.code;
+    const isUnavailable =
+      statusCode === 503 ||
+      String(statusCode) === "503" ||
+      String(statusCode).toUpperCase() === "UNAVAILABLE" ||
+      /UNAVAILABLE|high demand|overloaded|temporarily unavailable/i.test(
+        errStr,
+      );
+
+    if (isUnavailable) {
+      return NextResponse.json(
+        { reply: getErrorMessage("unavailable", userLang) },
+        { status: 503 },
+      );
+    }
+
     const isLocationRestricted =
       errStr.includes("location") ||
       errStr.includes("region") ||

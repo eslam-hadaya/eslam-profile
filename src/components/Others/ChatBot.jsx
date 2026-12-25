@@ -30,10 +30,9 @@ import {
   getConversationId,
   isRTLText,
 } from "@/lib/visitorClient";
+import { DAILY_LIMIT, getUsageCookie, setUsageCookie } from "@/lib/cookieUsage";
 
 // ============ الثوابت ============
-const DAILY_LIMIT = 5;
-
 const INITIAL_MESSAGE = {
   role: "model",
   text: `👋 **Hello! I'm Islam's AI Assistant.**
@@ -49,33 +48,6 @@ const SUGGESTIONS = [
   { label: "How does he handle security?", icon: "🛡️" },
   { label: "What databases does he use?", icon: "🗄️" },
 ];
-
-// ============ دوال العدّاد اليومي ============
-function todayKey() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate(),
-  ).padStart(2, "0")}`;
-}
-
-function getUsage(visitorId) {
-  if (typeof window === "undefined" || !visitorId)
-    return { date: todayKey(), count: 0 };
-  try {
-    const raw = localStorage.getItem(`chat_usage_${visitorId}`);
-    const parsed = raw ? JSON.parse(raw) : null;
-    if (parsed && parsed.date === todayKey()) return parsed;
-  } catch {}
-  return { date: todayKey(), count: 0 };
-}
-
-function setUsage(visitorId, count) {
-  if (typeof window === "undefined" || !visitorId) return;
-  localStorage.setItem(
-    `chat_usage_${visitorId}`,
-    JSON.stringify({ date: todayKey(), count }),
-  );
-}
 
 // ============ مكوّن الرسالة ============
 function MessageBubble({ msg, primaryColor, isDark, onRetry }) {
@@ -254,7 +226,6 @@ function MessageBubble({ msg, primaryColor, isDark, onRetry }) {
           </Box>
         )}
 
-        {/* زر إعادة المحاولة عند الخطأ */}
         {isError && onRetry && (
           <Box sx={{ mt: 1.2 }}>
             <Chip
@@ -276,7 +247,6 @@ function MessageBubble({ msg, primaryColor, isDark, onRetry }) {
         )}
       </Box>
 
-      {/* زر نسخ الرد */}
       {!isUser && !isError && (
         <Tooltip title={copied ? "Copied!" : "Copy reply"} arrow>
           <IconButton
@@ -325,7 +295,7 @@ export default function ChatBot() {
   const [visitorId, setVisitorId] = useState(null);
   const [conversationId, setConversationId] = useState(null);
   const [historyLoaded, setHistoryLoaded] = useState(false);
-  const [usage, setUsageState] = useState({ date: todayKey(), count: 0 });
+  const [usage, setUsageState] = useState({ count: 0 });
   const [lastFailedText, setLastFailedText] = useState(null);
 
   const messagesEndRef = useRef(null);
@@ -343,13 +313,17 @@ export default function ChatBot() {
         if (mounted) {
           setVisitorId(vid);
           setConversationId(cid);
-          setUsageState(getUsage(vid));
         }
       },
     );
     return () => {
       mounted = false;
     };
+  }, []);
+
+  // ─── قراءة الكوكي عند أول تحميل ───
+  useEffect(() => {
+    setUsageState(getUsageCookie());
   }, []);
 
   // ─── استرجاع المحادثة السابقة عند أول فتح ───
@@ -387,9 +361,9 @@ export default function ChatBot() {
     const clean = (messageText || "").trim();
     if (!clean || loading) return;
 
-    // ✅ فحص الحد اليومي
-    const current = getUsage(visitorId);
-    if (current.count >= DAILY_LIMIT) {
+    // ✅ فحص الحد اليومي من الكوكي
+    const current = getUsageCookie();
+    if (!isRetry && current.count >= DAILY_LIMIT) {
       setUsageState(current);
       setToast({
         open: true,
@@ -403,7 +377,6 @@ export default function ChatBot() {
       try {
         vid = await getVisitorId();
         setVisitorId(vid);
-        setUsageState(getUsage(vid));
       } catch (err) {
         console.error("❌ Failed to get visitorId:", err);
         setToast({
@@ -414,7 +387,6 @@ export default function ChatBot() {
       }
     }
 
-    // عند إعادة المحاولة: لا نضيف رسالة مستخدم جديدة
     if (!isRetry) {
       setMessages((prev) => [...prev, { role: "user", text: clean }]);
       setInput("");
@@ -423,10 +395,12 @@ export default function ChatBot() {
     setLastFailedText(null);
     setLoading(true);
 
-    // ✅ احتساب الرسالة فوراً (حتى لو فشلت، نمنع الاستهلاك الزائد)
-    const newCount = current.count + 1;
-    setUsage(vid, newCount);
-    setUsageState({ date: todayKey(), count: newCount });
+    // ✅ احتساب الرسالة فوراً عند إرسال جديد فقط
+    if (!isRetry) {
+      const newCount = current.count + 1;
+      setUsageCookie(newCount);
+      setUsageState({ count: newCount });
+    }
 
     try {
       const res = await fetch("/api/chat", {
@@ -446,7 +420,10 @@ export default function ChatBot() {
         setMessages((prev) => [...prev, { role: "model", text: data.reply }]);
       } else {
         const serverMsg =
-          data?.error?.message || data?.message || "Something went wrong.";
+          data?.reply ||
+          data?.error?.message ||
+          data?.message ||
+          "Something went wrong.";
         setLastFailedText(clean);
         setMessages((prev) => [
           ...prev,
@@ -502,7 +479,6 @@ export default function ChatBot() {
           zIndex: 1300,
         }}
       >
-        {/* الزر العائم */}
         {!open && (
           <Tooltip title="Ask AI Assistant" placement="left" arrow>
             <IconButton
@@ -531,7 +507,6 @@ export default function ChatBot() {
           </Tooltip>
         )}
 
-        {/* نافذة المحادثة */}
         {open && (
           <Paper
             elevation={12}
@@ -556,7 +531,6 @@ export default function ChatBot() {
               },
             }}
           >
-            {/* الشريط العلوي */}
             <Box
               sx={{
                 px: { xs: 2, sm: 2.5 },
@@ -643,7 +617,6 @@ export default function ChatBot() {
               </Box>
             </Box>
 
-            {/* صندوق الرسائل */}
             <Box
               sx={{
                 flex: 1,
@@ -672,7 +645,6 @@ export default function ChatBot() {
                 />
               ))}
 
-              {/* اقتراحات ذكية */}
               {showSuggestions && (
                 <Box sx={{ mt: 1 }}>
                   <Box
@@ -731,7 +703,6 @@ export default function ChatBot() {
                 </Box>
               )}
 
-              {/* مؤشر التحميل */}
               {loading && (
                 <Box
                   sx={{
@@ -763,7 +734,6 @@ export default function ChatBot() {
               <div ref={messagesEndRef} />
             </Box>
 
-            {/* حقل الإدخال */}
             <Box
               sx={{
                 p: { xs: 1.2, sm: 1.5 },
@@ -842,7 +812,6 @@ export default function ChatBot() {
         )}
       </Box>
 
-      {/* إشعار Toast */}
       <Snackbar
         open={toast.open}
         autoHideDuration={2500}
