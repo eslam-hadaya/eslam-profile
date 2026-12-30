@@ -580,7 +580,7 @@ I can help you explore:
             <Box sx={{ position: "relative", display: "inline-block" }}>
               <Avatar
                 alt="Islam Hadaya"
-                src="https://i.ibb.co/P2FpddR/my-photo-2.jpg"
+                src="https://i.ibb.co/mr7Z2ct8/my-photo1.png"
                 sx={{
                   width: { xs: 120, sm: 140 },
                   height: { xs: 120, sm: 140 },
